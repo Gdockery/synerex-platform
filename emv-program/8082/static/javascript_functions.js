@@ -1179,6 +1179,157 @@ document.addEventListener("DOMContentLoaded", function() {
     console.error('Error setting up template CSV button listener:', e);
   }
 
+  function formatReportVersionPercent(value) {
+    if (value == null || value === '') return 'n/a';
+    const number = Number(value);
+    if (isNaN(number)) return 'n/a';
+    const percent = Math.abs(number) <= 1 ? number * 100 : number;
+    return percent.toFixed(2) + '%';
+  }
+
+  function reportVersionLabel(version) {
+    const generated = version.generated_at || version.analysis_date || '';
+    return generated +
+      ' | kWh ' + formatReportVersionPercent(version.kwh_savings) +
+      ' | kW ' + formatReportVersionPercent(version.kw_peak_savings) +
+      ' | PF ' + formatReportVersionPercent(version.pf_savings) +
+      ' | kVAR ' + formatReportVersionPercent(version.kvar_savings) +
+      ' | kVA ' + formatReportVersionPercent(version.kva_savings);
+  }
+
+  function clearLoadedReportVersion() {
+    window.loadedEmvReportVersion = null;
+  }
+
+  function enableReportActionsForLoadedVersion() {
+    const exportBtn = document.getElementById('btnExportPDF');
+    const pushBtn = document.getElementById('btn-push-to-tracking');
+    if (exportBtn) exportBtn.disabled = false;
+    if (pushBtn) pushBtn.disabled = false;
+  }
+
+  async function refreshReportVersionList() {
+    const projectSelect = document.getElementById('projectList');
+    const versionSelect = document.getElementById('reportVersionList');
+    const loadBtn = document.getElementById('btnLoadReportVersion');
+    if (!versionSelect) return;
+    clearLoadedReportVersion();
+    const projectName = projectSelect ? projectSelect.value : '';
+    const projectId = projectSelect && projectSelect.selectedIndex >= 0
+      ? projectSelect.options[projectSelect.selectedIndex].getAttribute('data-project-id')
+      : '';
+    versionSelect.innerHTML = '';
+    if (!projectName) {
+      versionSelect.disabled = true;
+      if (loadBtn) loadBtn.disabled = true;
+      const option = document.createElement('option');
+      option.value = '';
+      option.textContent = 'Pick a project first...';
+      versionSelect.appendChild(option);
+      return;
+    }
+    versionSelect.disabled = true;
+    if (loadBtn) loadBtn.disabled = true;
+    const loading = document.createElement('option');
+    loading.value = '';
+    loading.textContent = 'Loading versions...';
+    versionSelect.appendChild(loading);
+    try {
+      const sessionToken = typeof _getSessionToken === 'function' ? _getSessionToken() : '';
+      const headers = { 'Accept': 'application/json' };
+      if (sessionToken) headers['Authorization'] = 'Bearer ' + sessionToken;
+      const params = new URLSearchParams();
+      params.set('project_name', projectName);
+      if (projectId) params.set('project_id', projectId);
+      const response = await fetch((window.SYNEREX_EMV_BASE || '') + '/api/emv/report-versions?' + params.toString(), {
+        method: 'GET',
+        headers: headers,
+        credentials: 'include'
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+      const versions = Array.isArray(data.versions) ? data.versions : [];
+      versionSelect.innerHTML = '';
+      if (!versions.length) {
+        const option = document.createElement('option');
+        option.value = '';
+        option.textContent = 'No numbered report versions';
+        versionSelect.appendChild(option);
+        return;
+      }
+      versions.forEach(function(version, index) {
+        const option = document.createElement('option');
+        option.value = String(version.id);
+        option.textContent = reportVersionLabel(version);
+        option._version = version;
+        versionSelect.appendChild(option);
+        if (index === 0) option.selected = true;
+      });
+      versionSelect.disabled = false;
+      if (loadBtn) loadBtn.disabled = false;
+    } catch (error) {
+      versionSelect.innerHTML = '';
+      const option = document.createElement('option');
+      option.value = '';
+      option.textContent = 'Could not load report versions';
+      versionSelect.appendChild(option);
+      console.error('[REPORT VERSION] ', error);
+    }
+  }
+
+  async function loadSelectedReportVersion() {
+    const versionSelect = document.getElementById('reportVersionList');
+    if (!versionSelect || !versionSelect.value) {
+      showNotification('Pick a report version first');
+      return;
+    }
+    const sessionToken = typeof _getSessionToken === 'function' ? _getSessionToken() : '';
+    const headers = { 'Accept': 'application/json' };
+    if (sessionToken) headers['Authorization'] = 'Bearer ' + sessionToken;
+    const detailResp = await fetch((window.SYNEREX_EMV_BASE || '') + '/api/emv/report-versions/' + encodeURIComponent(versionSelect.value), {
+      method: 'GET',
+      headers: headers,
+      credentials: 'include'
+    });
+    const detail = await detailResp.json();
+    if (!detailResp.ok) throw new Error(detail.error || 'Could not load report version');
+    const htmlHeaders = {};
+    if (sessionToken) htmlHeaders['Authorization'] = 'Bearer ' + sessionToken;
+    const htmlResp = await fetch((window.SYNEREX_EMV_BASE || '') + '/api/emv/report-versions/' + encodeURIComponent(versionSelect.value) + '/html', {
+      method: 'GET',
+      headers: htmlHeaders,
+      credentials: 'include'
+    });
+    if (!htmlResp.ok) throw new Error('Could not open the saved report version');
+    const html = await htmlResp.text();
+    window.loadedEmvReportVersion = Object.assign({}, detail.version, { html: html });
+    enableReportActionsForLoadedVersion();
+    showNotification('Loaded report version ' + reportVersionLabel(detail.version));
+  }
+
+  window.clearLoadedReportVersion = clearLoadedReportVersion;
+  window.refreshReportVersionList = refreshReportVersionList;
+  window.loadSelectedReportVersion = loadSelectedReportVersion;
+
+  function setupReportVersionPicker() {
+    const projectSelect = document.getElementById('projectList');
+    const loadBtn = document.getElementById('btnLoadReportVersion');
+    if (projectSelect && !projectSelect._reportVersionBound) {
+      projectSelect._reportVersionBound = true;
+      projectSelect.addEventListener('change', function() {
+        refreshReportVersionList();
+      });
+    }
+    if (loadBtn && !loadBtn._reportVersionBound) {
+      loadBtn._reportVersionBound = true;
+      loadBtn.addEventListener('click', function() {
+        loadSelectedReportVersion().catch(function(error) {
+          showNotification('Could not load report version: ' + error.message);
+        });
+      });
+    }
+  }
+
   // Project management functions - Define BEFORE use
   function loadProjectList() {
     console.log('[SEARCH] loadProjectList() called');
@@ -1350,6 +1501,7 @@ document.addEventListener("DOMContentLoaded", function() {
         
         console.log(`[OK] Successfully added ${addedCount} projects to dropdown`);
         console.log('[OK] Final options count:', select.options.length);
+        if (typeof refreshReportVersionList === 'function') refreshReportVersionList();
         
         // Verify the options are actually in the DOM
         const options = select.querySelectorAll('option');
@@ -1502,6 +1654,7 @@ document.addEventListener("DOMContentLoaded", function() {
     
     // Make function available globally for manual testing
     window.loadProjectList = loadProjectList;
+    setupReportVersionPicker();
     
     // Load project list on page load - with a small delay to ensure DOM is ready
     setTimeout(() => {
@@ -4322,6 +4475,7 @@ async function handlePushToTracking() {
 
   // ── Build savings values ─────────────────────────────────────────────────
 
+  const loadedVersion = window.loadedEmvReportVersion || null;
   const results = window.analysisResults || {};
   const fin = (results.financial_debug || results.bill_weighted || results) || {};
   const exec = results.executive_summary || {};
@@ -4331,11 +4485,11 @@ async function handlePushToTracking() {
     if (isNaN(n)) return null;
     return n > 1 ? n / 100 : n;
   }
-  const kwhPct  = toDecimal(fin.kwh_savings_percent  ?? fin.kwhSavingsPercent  ?? exec.kwh_savings_percent  ?? (results.savings && results.savings.kwh_percent));
-  const kwPct   = toDecimal(fin.kw_peak_savings_percent ?? fin.kwPeakSavingsPercent ?? exec.kw_peak_savings_percent ?? (results.savings && results.savings.kw_percent));
-  const pfPct   = toDecimal(fin.pf_savings_percent   ?? (results.savings && results.savings.pf_percent));
-  const kvarPct = toDecimal(fin.kvar_savings_percent ?? (results.savings && results.savings.kvar_percent));
-  const kvaPct  = toDecimal(fin.kva_savings_percent  ?? (results.savings && results.savings.kva_percent));
+  const kwhPct  = loadedVersion ? loadedVersion.kwh_savings : toDecimal(fin.kwh_savings_percent  ?? fin.kwhSavingsPercent  ?? exec.kwh_savings_percent  ?? (results.savings && results.savings.kwh_percent));
+  const kwPct   = loadedVersion ? loadedVersion.kw_peak_savings : toDecimal(fin.kw_peak_savings_percent ?? fin.kwPeakSavingsPercent ?? exec.kw_peak_savings_percent ?? (results.savings && results.savings.kw_percent));
+  const pfPct   = loadedVersion ? loadedVersion.pf_savings : toDecimal(fin.pf_savings_percent   ?? (results.savings && results.savings.pf_percent));
+  const kvarPct = loadedVersion ? loadedVersion.kvar_savings : toDecimal(fin.kvar_savings_percent ?? (results.savings && results.savings.kvar_percent));
+  const kvaPct  = loadedVersion ? loadedVersion.kva_savings : toDecimal(fin.kva_savings_percent  ?? (results.savings && results.savings.kva_percent));
 
   // Guard: warn if all savings values are null/zero
   const hasSavings = [kwhPct, kwPct, pfPct, kvarPct, kvaPct].some(function(v) { return v != null && v !== 0; });
@@ -4398,9 +4552,12 @@ async function handlePushToTracking() {
   setSpinner(true);
   try {
     const base = _trackingApiBase();
-    const reportResp = await fetch((base || '') + '/api/serve-template-report', { method: 'GET', credentials: 'include' });
-    if (!reportResp.ok) throw new Error('Could not generate HTML report');
-    const reportHtml = await reportResp.text();
+    let reportHtml = loadedVersion && loadedVersion.html ? loadedVersion.html : '';
+    if (!reportHtml) {
+      const reportResp = await fetch((base || '') + '/api/serve-template-report', { method: 'GET', credentials: 'include' });
+      if (!reportResp.ok) throw new Error('Could not generate HTML report');
+      reportHtml = await reportResp.text();
+    }
 
     const payload = {
       orgId:         params.orgId,
@@ -4412,9 +4569,15 @@ async function handlePushToTracking() {
       kvarSavings:   kvarPct != null ? Number(kvarPct) : null,
       kvaSavings:    kvaPct  != null ? Number(kvaPct)  : null,
       reportHtml:    reportHtml,
-      analysisDate:  new Date().toISOString().slice(0, 10),
-      offPeriod: { start: config.test_period_before || '', end: config.test_period_before || '' },
-      onPeriod:  { start: config.test_period_after  || '', end: config.test_period_after  || '' }
+      analysisDate:  (loadedVersion && loadedVersion.analysis_date) || new Date().toISOString().slice(0, 10),
+      offPeriod: {
+        start: (loadedVersion && loadedVersion.off_period_start) || config.test_period_before || '',
+        end: (loadedVersion && loadedVersion.off_period_end) || config.test_period_before || ''
+      },
+      onPeriod: {
+        start: (loadedVersion && loadedVersion.on_period_start) || config.test_period_after || '',
+        end: (loadedVersion && loadedVersion.on_period_end) || config.test_period_after || ''
+      }
     };
 
     const pushUrl = window.location.origin + (window.SYNEREX_EMV_BASE || base || '') + '/api/tracking/push-baseline';
@@ -4791,6 +4954,8 @@ document.addEventListener('DOMContentLoaded', function() {
           }
 
           window.analysisResults = data.results;
+          if (typeof clearLoadedReportVersion === 'function') clearLoadedReportVersion();
+          if (typeof refreshReportVersionList === 'function') refreshReportVersionList();
           displayResults(data.results);
         } else {
           resultsDiv.innerHTML =
@@ -4921,6 +5086,15 @@ async function exportReport(r) {
       formDataObj[key] = value;
     }
 
+    // A loaded version opens that saved HTML. It does not regenerate or overwrite an earlier report.
+    let response;
+    if (window.loadedEmvReportVersion && window.loadedEmvReportVersion.html) {
+      response = {
+        ok: true,
+        status: 200,
+        text: async function() { return window.loadedEmvReportVersion.html; }
+      };
+    } else {
     // Make API call using GET (Direct GET Approach - uses stored results from /api/analyze)
     // This ensures the Client HTML Report gets the complete stored data structure
     // Pass show_dollars based on checkbox - hide dollar amounts in export when unchecked
@@ -4933,12 +5107,13 @@ async function exportReport(r) {
     if (!showDollars) reportParams.set('show_dollars', 'false');
     reportParams.set('submission_mode', submissionMode);
     const reportUrl = (window.SYNEREX_EMV_BASE||'')+'/api/serve-template-report?' + reportParams.toString();
-    const response = await fetch(reportUrl, {
+    response = await fetch(reportUrl, {
       method: 'GET',
       headers: {
         'Content-Type': 'application/json',
       }
     });
+    }
 
     if (!response.ok) {
       newWindow.document.open();

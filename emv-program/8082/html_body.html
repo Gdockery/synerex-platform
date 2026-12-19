@@ -91,6 +91,17 @@
           <div class="help">Pick a saved project and click Load, or Re-analyze to run analysis with latest code</div>
         </div>
         <div class="field">
+          <label>Report Version</label>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <select id="reportVersionList" style="flex:1" disabled>
+              <option value="">Pick a project first...</option>
+            </select>
+            <button type="button" id="btnLoadReportVersion" class="btn secondary"
+              style="color: white !important;" disabled>Load</button>
+          </div>
+          <div class="help">After you pick a project, choose a report version. The latest version is selected by default. Each row shows the generation date and the tracking savings percents.</div>
+        </div>
+        <div class="field">
           <label>Actions</label>
           <div style="display:flex; gap:8px; align-items:center;">
             <button type="button" id="btnNewProject" class="btn secondary" style="color: white !important;"

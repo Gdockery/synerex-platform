@@ -89,6 +89,17 @@ except Exception:
 import numpy as np
 import requests
 from template_helpers import TemplateProcessor
+from emv_report_versions import (
+    ensure_version_columns,
+    extract_tracking_savings,
+    insert_report_version,
+    list_report_versions,
+    load_report_version,
+    read_report_html,
+    savings_complete,
+    seed_published_tracking_versions,
+    unique_report_path,
+)
 from analysis_helpers import (
     safe_float, validate_analysis_inputs, normalize_analysis_config,
     extract_report_data, process_attribution_data,
@@ -26110,7 +26121,7 @@ def serve_template_report():
                 if response.status_code == 200:
                     html_content = response.text
 
-                    # Save the report to disk so reports/ folder stays in sync with what the user sees
+                    # Save a new report version. Never overwrite an earlier HTML file or version row.
                     try:
                         _project_name = (
                             combined_data.get("project_name")
@@ -26119,17 +26130,21 @@ def serve_template_report():
                             or combined_data.get("company")
                             or "HTML_Export"
                         )
-                        _ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-                        _safe = re.sub(r"[^A-Za-z0-9_\-]+", "_", _project_name).strip("_") or "client"
-                        _fname = f"{_safe}_Client_HTML_Report_{_ts}.html"
-                        _rdir = Path(__file__).parent / "reports" / _safe
-                        _rdir.mkdir(parents=True, exist_ok=True)
-                        _fpath = _rdir / _fname
+                        _fpath = unique_report_path(Path(__file__).parent / "reports", _project_name)
                         with open(_fpath, "w", encoding="utf-8") as _f:
                             _f.write(html_content)
                         logger.info(f"Client HTML Report saved to disk: {_fpath}")
+                        _persist_client_html_report_version(
+                            html_content=html_content,
+                            file_path=_fpath,
+                            project_name=_project_name,
+                            results=combined_data,
+                            form_data=form_data or {},
+                        )
                     except Exception as _save_err:
-                        logger.warning(f"Could not save Client HTML Report to disk: {_save_err}")
+                        logger.error(f"Could not save Client HTML Report version: {_save_err}")
+                        import traceback
+                        logger.error(traceback.format_exc())
 
                     return Response(
                         html_content,
@@ -48821,6 +48836,121 @@ def _register_refactored_routes():
         logger.error(f"[BRIDGE] Failed to bridge routes from refactored module: {e}")
         import traceback
         logger.error(traceback.format_exc())
+
+
+def _emv_request_org_id():
+    try:
+        from main_hardened_ready_refactored import get_current_org_id
+        return get_current_org_id(request)
+    except Exception:
+        return None
+
+
+def _persist_client_html_report_version(html_content, file_path, project_name, results, form_data):
+    org_id = _emv_request_org_id() or "admin"
+    savings = extract_tracking_savings(results or {})
+    form_data = form_data or {}
+    project_id = form_data.get("current_project_id") or (results or {}).get("current_project_id")
+    try:
+        project_id = int(project_id) if project_id not in (None, "") else None
+    except (TypeError, ValueError):
+        project_id = None
+    relative_path = Path(file_path)
+    try:
+        relative_path = Path(file_path).resolve().relative_to(Path(__file__).parent.resolve())
+    except ValueError:
+        relative_path = Path(file_path)
+    with get_db_connection(org_id=org_id) as conn:
+        if not conn:
+            raise RuntimeError("Database connection failed while saving report version")
+        ensure_version_columns(conn, column_exists)
+        report_id = insert_report_version(
+            conn,
+            project_name=project_name,
+            report_name="Client_HTML_Report",
+            file_path=str(relative_path),
+            file_size=os.path.getsize(file_path),
+            html_content=html_content,
+            generated_by=1,
+            savings=savings,
+            analysis_date=datetime.now().strftime("%Y-%m-%d"),
+            off_period_start=form_data.get("test_period_before") or "",
+            off_period_end=form_data.get("test_period_before") or "",
+            on_period_start=form_data.get("test_period_after") or "",
+            on_period_end=form_data.get("test_period_after") or "",
+            project_id=project_id,
+            analysis_session_id=(results or {}).get("analysis_session_id"),
+            column_exists=column_exists,
+        )
+    logger.info(
+        "Saved EMV report version id=%s project=%s complete_savings=%s",
+        report_id,
+        project_name,
+        savings_complete(savings),
+    )
+    return report_id
+
+
+@app.route("/api/emv/report-versions", methods=["GET"])
+def emv_report_versions_list():
+    org_id = _emv_request_org_id()
+    if not org_id:
+        return jsonify({"error": "Authentication required"}), 401
+    project_name = (request.args.get("project_name") or "").strip()
+    project_id = request.args.get("project_id")
+    try:
+        project_id = int(project_id) if project_id not in (None, "") else None
+    except (TypeError, ValueError):
+        project_id = None
+    with get_db_connection(org_id=org_id) as conn:
+        if not conn:
+            return jsonify({"error": "Database connection failed"}), 500
+        ensure_version_columns(conn, column_exists)
+        seed_published_tracking_versions(
+            conn,
+            reports_root=Path(__file__).parent / "reports",
+            column_exists=column_exists,
+        )
+        versions = list_report_versions(conn, project_name=project_name or None, project_id=project_id)
+    return jsonify({"versions": versions})
+
+
+@app.route("/api/emv/report-versions/<int:report_id>", methods=["GET"])
+def emv_report_version_detail(report_id):
+    org_id = _emv_request_org_id()
+    if not org_id:
+        return jsonify({"error": "Authentication required"}), 401
+    with get_db_connection(org_id=org_id) as conn:
+        if not conn:
+            return jsonify({"error": "Database connection failed"}), 500
+        ensure_version_columns(conn, column_exists)
+        version = load_report_version(conn, report_id)
+    if not version or not savings_complete(version):
+        return jsonify({"error": "Report version not found"}), 404
+    return jsonify({"version": version})
+
+
+@app.route("/api/emv/report-versions/<int:report_id>/html", methods=["GET"])
+def emv_report_version_html(report_id):
+    org_id = _emv_request_org_id()
+    if not org_id:
+        return jsonify({"error": "Authentication required"}), 401
+    with get_db_connection(org_id=org_id) as conn:
+        if not conn:
+            return jsonify({"error": "Database connection failed"}), 500
+        version = load_report_version(conn, report_id)
+    if not version:
+        return jsonify({"error": "Report version not found"}), 404
+    try:
+        html_content = read_report_html(Path(__file__).parent, version["file_path"])
+    except Exception as exc:
+        logger.error("Could not read EMV report version %s: %s", report_id, exc)
+        return jsonify({"error": "Report file not found"}), 404
+    return Response(
+        html_content,
+        mimetype="text/html",
+        headers={"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"},
+    )
 
 
 _register_refactored_routes()
