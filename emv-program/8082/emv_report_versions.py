@@ -410,7 +410,7 @@ def fetch_published_tracking_analyses():
                        ea.off_period_start, ea.off_period_end, ea.on_period_start, ea.on_period_end,
                        p.name AS project_name
                 FROM emv_analysis ea
-                LEFT JOIN projects p ON p.id = ea.project_id
+                LEFT JOIN project p ON p.id = ea.project_id
                 WHERE ea.report_html IS NOT NULL
                   AND ea.kwh_savings IS NOT NULL
                   AND ea.kw_peak_savings IS NOT NULL
